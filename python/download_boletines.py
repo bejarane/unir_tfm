@@ -38,8 +38,8 @@ DB_NAME = "proyecto"
 DB_USER = "postgres"
 
 # Pausa aleatoria entre llamadas a la API, en segundos, para no saturar el servidor
-PAUSA_MIN_SEGUNDOS = 15
-PAUSA_MAX_SEGUNDOS = 30
+PAUSA_MIN_SEGUNDOS = 60
+PAUSA_MAX_SEGUNDOS = 300
 
 # Valores que se guardan cuando un boletín no se puede descargar
 CONTENIDO_ERROR = "ERROR"
@@ -69,6 +69,10 @@ class ErrorDescarga(Exception):
 
 class ErrorConfiguracion(Exception):
     """Falta algo necesario para ejecutar el script (argumentos, variables de entorno)."""
+
+
+class EjecucionDetenida(Exception):
+    """Un boletín falló: se marcó como ERROR y la ejecución se detiene."""
 
 
 def variable_entorno(nombre: str) -> str:
@@ -230,6 +234,7 @@ def descargar(anho: int, inicio: int, fin: int) -> None:
                     guardar_error(conn, anho, numero)
                 except psycopg.Error as e2:
                     log.error("[%d/%d] no se pudo marcar como ERROR: %s", anho, numero, e2)
+                raise EjecucionDetenida(f"ejecución detenida por el error en el boletín {anho}/{numero}") from e
 
 
 def configurar_logs() -> None:
@@ -274,6 +279,9 @@ def main() -> None:
     except ErrorConfiguracion as e:
         log.error("%s", e)
         sys.exit(2)
+    except EjecucionDetenida as e:
+        log.error("%s", e)
+        sys.exit(1)
     except KeyboardInterrupt:
         log.error("ejecución interrumpida por el usuario")
         sys.exit(130)
