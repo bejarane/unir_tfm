@@ -4,3 +4,6 @@ databaseChangeLog:
   - include:
       file: patches/patch_001.sql
       relativeToChangelogFile: true
+  - include:
+      file: patches/patch_002.sql
+      relativeToChangelogFile: true
