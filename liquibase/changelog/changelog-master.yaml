@@ -1,0 +1,6 @@
+# Changelog principal de la base "proyecto".
+# Cada parche nuevo se añade al final de esta lista.
+databaseChangeLog:
+  - include:
+      file: patches/patch_001.sql
+      relativeToChangelogFile: true

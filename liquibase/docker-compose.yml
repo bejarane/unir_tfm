@@ -1,0 +1,34 @@
+# Ejecuta las migraciones contra el contenedor PostGIS de docker_env
+
+x-liquibase: &liquibase
+  build: .
+  image: tfm-liquibase:5.0.4
+  environment:
+    LIQUIBASE_COMMAND_USERNAME: postgres
+    LIQUIBASE_COMMAND_PASSWORD: ${POSTGISPASS:?Debe definir la variable de entorno POSTGISPASS}
+  volumes:
+    - ./changelog:/liquibase/changelog
+
+services:
+  # Paso 1: crea la base de datos "proyecto". Se conecta a la base "postgres"
+  # porque Liquibase necesita una base existente a la que conectarse.
+  liquibase-init:
+    <<: *liquibase
+    command:
+      - --changelog-file=init.sql
+      - --url=jdbc:postgresql://postgis:5432/postgres
+      - update
+
+  # Paso 2: aplica los parches sobre la base "proyecto".
+  liquibase:
+    <<: *liquibase
+    command:
+      - --changelog-file=changelog-master.yaml
+      - --url=jdbc:postgresql://postgis:5432/proyecto
+      - update
+
+networks:
+  default:
+    # Red creada por docker_env/docker-compose.yml
+    name: docker_env_default
+    external: true
