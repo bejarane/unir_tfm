@@ -1,0 +1,24 @@
+services:
+  postgis:
+    image: postgis/postgis:18-master
+    container_name: postgis
+    restart: unless-stopped
+    environment:
+      # La contraseña se toma de la variable de entorno del sistema POSTGISPASS
+      POSTGRES_PASSWORD: ${POSTGISPASS:?Debe definir la variable de entorno POSTGISPASS}
+    ports:
+      - "5432:5432"
+    volumes:
+      # A partir de PostgreSQL 18 la imagen oficial guarda los datos en
+      # /var/lib/postgresql/18/docker, por lo que el volumen se monta en
+      # /var/lib/postgresql (y no en /var/lib/postgresql/data).
+      - database:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  database:
+    name: database
