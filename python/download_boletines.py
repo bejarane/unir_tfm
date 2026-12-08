@@ -16,6 +16,7 @@ Los mensajes se muestran en consola y se guardan en tmp/logs/<timestamp>.log
 import argparse
 import logging
 import os
+import random
 import sys
 import time
 from dataclasses import dataclass
@@ -36,8 +37,9 @@ DB_PORT = 5432
 DB_NAME = "proyecto"
 DB_USER = "postgres"
 
-# Pausa entre peticiones para no saturar el servidor
-PAUSA_SEGUNDOS = 1.0
+# Pausa aleatoria entre llamadas a la API, en segundos, para no saturar el servidor
+PAUSA_MIN_SEGUNDOS = 15
+PAUSA_MAX_SEGUNDOS = 30
 
 # Valores que se guardan cuando un boletín no se puede descargar
 CONTENIDO_ERROR = "ERROR"
@@ -204,10 +206,19 @@ def descargar(anho: int, inicio: int, fin: int) -> None:
         password=variable_entorno("POSTGISPASS"),
         autocommit=True,
     ) as conn:
+        hubo_llamada = False
         for numero in range(inicio, fin + 1):
             if ya_descargado(conn, anho, numero):
                 log.info("[%d/%d] ya descargado, se omite", anho, numero)
                 continue
+
+            # La pausa va entre llamadas: no antes de la primera ni tras la última,
+            # y los boletines omitidos no la provocan porque no llaman a la API.
+            if hubo_llamada:
+                pausa = random.uniform(PAUSA_MIN_SEGUNDOS, PAUSA_MAX_SEGUNDOS)
+                log.info("[%d/%d] esperando %.1f s antes de la siguiente llamada", anho, numero, pausa)
+                time.sleep(pausa)
+            hubo_llamada = True
 
             try:
                 boletin = obtener_boletin(sesion, anho, numero)
@@ -219,8 +230,6 @@ def descargar(anho: int, inicio: int, fin: int) -> None:
                     guardar_error(conn, anho, numero)
                 except psycopg.Error as e2:
                     log.error("[%d/%d] no se pudo marcar como ERROR: %s", anho, numero, e2)
-
-            time.sleep(PAUSA_SEGUNDOS)
 
 
 def configurar_logs() -> None:
