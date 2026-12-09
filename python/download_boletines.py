@@ -15,27 +15,18 @@ Los mensajes se muestran en consola y se guardan en tmp/logs/<timestamp>.log
 
 import argparse
 import logging
-import os
 import random
 import sys
 import time
 from dataclasses import dataclass
-from datetime import date, datetime
-from pathlib import Path
+from datetime import date
 
 import psycopg
 import requests
 
-# Carpeta de logs: <raíz del repositorio>/tmp/logs
-LOGS_DIR = Path(__file__).resolve().parent.parent / "tmp" / "logs"
+from comun import ErrorConfiguracion, conectar, configurar_logs, variable_entorno
 
 API_URL = "https://nexuspj.poder-judicial.go.cr/api/search"
-
-# Base de datos levantada con docker_env (puerto 5432 publicado en local)
-DB_HOST = "localhost"
-DB_PORT = 5432
-DB_NAME = "proyecto"
-DB_USER = "postgres"
 
 # Pausa aleatoria entre llamadas a la API, en segundos, para no saturar el servidor
 PAUSA_MIN_SEGUNDOS = 60
@@ -67,19 +58,8 @@ class ErrorDescarga(Exception):
     """El boletín no se pudo obtener o sus datos no son válidos."""
 
 
-class ErrorConfiguracion(Exception):
-    """Falta algo necesario para ejecutar el script (argumentos, variables de entorno)."""
-
-
 class EjecucionDetenida(Exception):
     """Un boletín falló: se marcó como ERROR y la ejecución se detiene."""
-
-
-def variable_entorno(nombre: str) -> str:
-    valor = os.environ.get(nombre)
-    if not valor:
-        raise ErrorConfiguracion(f"debe definir la variable de entorno {nombre}")
-    return valor
 
 
 def buscar(sesion: requests.Session, numero: int, anno: int, size: int = 10, page: int = 1) -> dict:
@@ -202,14 +182,7 @@ def descargar(anho: int, inicio: int, fin: int) -> None:
         }
     )
 
-    with psycopg.connect(
-        host=DB_HOST,
-        port=DB_PORT,
-        dbname=DB_NAME,
-        user=DB_USER,
-        password=variable_entorno("POSTGISPASS"),
-        autocommit=True,
-    ) as conn:
+    with conectar() as conn:
         hubo_llamada = False
         for numero in range(inicio, fin + 1):
             if ya_descargado(conn, anho, numero):
@@ -235,18 +208,6 @@ def descargar(anho: int, inicio: int, fin: int) -> None:
                 except psycopg.Error as e2:
                     log.error("[%d/%d] no se pudo marcar como ERROR: %s", anho, numero, e2)
                 raise EjecucionDetenida(f"ejecución detenida por el error en el boletín {anho}/{numero}") from e
-
-
-def configurar_logs() -> None:
-    """Envía los mensajes a la consola y a un archivo con el timestamp de la ejecución."""
-    LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    archivo = LOGS_DIR / f"{datetime.now():%Y%m%d_%H%M%S}.log"
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-        handlers=[logging.StreamHandler(), logging.FileHandler(archivo, encoding="utf-8")],
-    )
-    log.info("log de esta ejecución: %s", archivo)
 
 
 def leer_argumentos() -> argparse.Namespace:

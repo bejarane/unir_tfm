@@ -12,6 +12,7 @@ endif
 # Permite la forma "make python <acción> [argumentos]", por ejemplo:
 #   make python prepare
 #   make python download 2023 1 250
+#   make python extract 2023 1 250
 # Las palabras que siguen a "python" se convierten en objetivos que no hacen nada,
 # y los argumentos se pasan a la acción.
 ifeq (python,$(firstword $(MAKECMDGOALS)))
@@ -27,7 +28,7 @@ ANHO ?= $(word 1,$(PY_ARGS))
 INICIO ?= $(word 2,$(PY_ARGS))
 FIN ?= $(word 3,$(PY_ARGS))
 
-.PHONY: up down logs ps migrate python python-prepare python-download
+.PHONY: up down logs ps migrate python python-prepare python-download python-extract
 
 up: ## Levanta la base de datos PostGIS en segundo plano
 	$(COMPOSE) up -d
@@ -46,10 +47,10 @@ migrate: ## Crea la base "proyecto" y aplica los parches de Liquibase (requiere 
 	$(LIQUIBASE) run --rm liquibase-init
 	$(LIQUIBASE) run --rm liquibase
 
-python: python-$(PY_ACCION) ## Uso: make python prepare | make python download <anho> <inicio> <fin>
+python: python-$(PY_ACCION) ## Uso: make python prepare | make python download|extract <anho> <inicio> <fin>
 
 python-: 
-	$(error Uso: make python prepare | make python download <anho> <inicio> <fin>)
+	$(error Uso: make python prepare | make python download|extract <anho> <inicio> <fin>)
 
 python-prepare: ## Crea el venv en tmp/venv e instala las dependencias
 	$(PYTHON) -m venv $(VENV)
@@ -58,3 +59,7 @@ python-prepare: ## Crea el venv en tmp/venv e instala las dependencias
 python-download: ## Descarga los boletines del año ANHO, del número INICIO al FIN
 	$(if $(and $(ANHO),$(INICIO),$(FIN)),,$(error Uso: make python download <anho> <inicio> <fin>))
 	$(VENV_PY) python/download_boletines.py $(ANHO) $(INICIO) $(FIN)
+
+python-extract: ## Extrae los edictos de remate de los boletines del año ANHO, del número INICIO al FIN
+	$(if $(and $(ANHO),$(INICIO),$(FIN)),,$(error Uso: make python extract <anho> <inicio> <fin>))
+	$(VENV_PY) python/extraer_edictos.py $(ANHO) $(INICIO) $(FIN)
