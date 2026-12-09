@@ -21,9 +21,10 @@ DUMP := $(DUMP_DIR)/proyecto.dump
 #   make python fincas 2023 1 250
 #   make psql dump
 #   make psql restore
+#   make gdal hacienda
 # Las palabras que siguen al grupo se convierten en objetivos que no hacen nada,
 # y los argumentos se pasan a la acción.
-ifneq ($(filter python psql,$(firstword $(MAKECMDGOALS))),)
+ifneq ($(filter python psql gdal,$(firstword $(MAKECMDGOALS))),)
   ACCION := $(word 2,$(MAKECMDGOALS))
   ARGS := $(wordlist 3,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
   ifneq ($(ACCION),)
@@ -36,7 +37,7 @@ ANHO ?= $(word 1,$(ARGS))
 INICIO ?= $(word 2,$(ARGS))
 FIN ?= $(word 3,$(ARGS))
 
-.PHONY: up down logs ps migrate python python-prepare python-download python-extract python-fincas psql psql-dump psql-restore
+.PHONY: up down logs ps migrate python python-prepare python-download python-extract python-fincas psql psql-dump psql-restore gdal gdal-hacienda
 
 up: ## Levanta la base de datos PostGIS en segundo plano
 	$(COMPOSE) up -d
@@ -96,3 +97,32 @@ psql-dump: ## Respalda la base "proyecto" completa en tmp/postgres/proyecto.dump
 psql-restore: ## Restaura la base "proyecto" desde tmp/postgres/proyecto.dump
 	$(if $(wildcard $(DUMP)),,$(error No existe $(DUMP): ejecute antes make psql dump))
 	docker exec -i $(CONTENEDOR) pg_restore -U postgres -d postgres --clean --if-exists --create --exit-on-error < $(DUMP)
+
+
+# GDAL se ejecuta en un contenedor (no hay que instalarlo). Se une a la red de
+# docker_env, donde la base de datos responde con el nombre "postgis".
+GDAL_IMAGEN ?= ghcr.io/osgeo/gdal:ubuntu-small-3.10.3
+RED ?= docker_env_default
+PGHOST ?= postgis
+WFS_HACIENDA := https://sig.hacienda.go.cr/server/services/Zonas_Homogeneas_ONT/MapServer/WFSServer
+CAPA_HACIENDA := Zonas_Homogeneas_ONT:ZONAS_HOMOGENEAS_ONT
+
+# libpq (dentro del contenedor de GDAL) toma la contraseña de PGPASSWORD; se exporta
+# desde POSTGISPASS y se pasa a docker sin valor (-e PGPASSWORD) para que no salga
+# escrita en la línea de comandos.
+export PGPASSWORD := $(POSTGISPASS)
+
+gdal: gdal-$(ACCION) ## Uso: make gdal hacienda
+
+gdal-:
+	$(error Uso: make gdal hacienda)
+
+# Descarga las zonas homogéneas del WFS de Hacienda en una tabla de carga
+# (capas.zonas_homogeneas_ont_carga) y, solo si la descarga terminó bien, sustituye
+# el contenido de capas.zonas_homogeneas_ont en una única transacción. Así, si el
+# servicio falla a mitad, la tabla final conserva la carga anterior.
+# El servidor entrega como máximo 3000 polígonos por petición; GDAL pagina solo.
+gdal-hacienda: ## Carga en capas.zonas_homogeneas_ont las zonas homogéneas del WFS de Hacienda
+	$(if $(POSTGISPASS),,$(error Debe definir la variable de entorno POSTGISPASS))
+	docker run --rm --network $(RED) -e PGPASSWORD $(GDAL_IMAGEN) ogr2ogr -f PostgreSQL "PG:host=$(PGHOST) dbname=proyecto user=postgres" "WFS:$(WFS_HACIENDA)" $(CAPA_HACIENDA) -overwrite -nln capas.zonas_homogeneas_ont_carga -nlt MULTIPOLYGON -lco GEOMETRY_NAME=geometria -select NOMBRE_ZONAH,VALOR,TIPO_DE_USO,COD_ZONAH --config OGR_WFS_PAGING_ALLOWED ON --config OGR_WFS_PAGE_SIZE 3000
+	docker exec $(CONTENEDOR) psql -U postgres -d proyecto -v ON_ERROR_STOP=1 -c "TRUNCATE capas.zonas_homogeneas_ont; INSERT INTO capas.zonas_homogeneas_ont (cod_zonah, nombre_zonah, valor, tipo_de_uso, geometria) SELECT cod_zonah, nombre_zonah, valor, tipo_de_uso, geometria FROM capas.zonas_homogeneas_ont_carga; DROP TABLE capas.zonas_homogeneas_ont_carga;"
