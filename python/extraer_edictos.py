@@ -279,18 +279,19 @@ def cifra_a_decimal(cifra: str) -> Decimal:
     return Decimal(re.sub(r"[.,]", "", entero) + "." + decimales)
 
 
+def importe_base(m: re.Match) -> tuple[Decimal, str]:
+    """Convierte una coincidencia de BASE en (importe, moneda)."""
+    if m.group("cifra"):
+        return cifra_a_decimal(m.group("cifra")), MONEDAS[m.group("simbolo")]
+    importe = Decimal(palabras_a_numero(m.group("entero")))
+    if m.group("decimales"):
+        importe += Decimal(palabras_a_numero(m.group("decimales"))) / 100
+    return importe, MONEDAS[m.group("moneda")]
+
+
 def extraer_bases(texto: str) -> list[tuple[Decimal, str]]:
     """Todas las bases del texto, en orden, con su moneda: [(importe, "CRC"), ...]."""
-    bases = []
-    for m in BASE.finditer(texto):
-        if m.group("cifra"):
-            bases.append((cifra_a_decimal(m.group("cifra")), MONEDAS[m.group("simbolo")]))
-            continue
-        importe = Decimal(palabras_a_numero(m.group("entero")))
-        if m.group("decimales"):
-            importe += Decimal(palabras_a_numero(m.group("decimales"))) / 100
-        bases.append((importe, MONEDAS[m.group("moneda")]))
-    return bases
+    return [importe_base(m) for m in BASE.finditer(texto)]
 
 
 EXPEDIENTE = re.compile(r"\bexp(?:ediente)?\s*(?:n\s*[°o.]+)?\s*:?\s*(\d[\d\s-]*?-\s*cj)\b")
@@ -345,12 +346,47 @@ class Fallido:
 LONGITUDES = {"partido": 50, "distrito": 50, "canton": 50, "provincia": 20, "expediente": 50, "juzgado": 100}
 
 
-def separar_fincas(texto: str) -> list[str]:
+# Distancia máxima (en caracteres) entre la mención de una finca y la base que le
+# corresponde: "1) finca 502805-000: con una base de ..."
+DISTANCIA_FINCA_BASE = 40
+
+
+def repartir_bases_por_mencion(texto: str, matriculas: list[str]) -> list[list[tuple[Decimal, str]]] | None:
+    """Asigna cada base a la finca mencionada justo antes de ella.
+
+    Sirve para los edictos que ordenan las bases por remate y no por finca:
+    "primer remate: 1) finca 502805-000: con una base de X 2) finca 502804-000: con
+    una base de Y; segundo remate: 1) finca 502805-000: ...". Devuelve una lista de
+    bases por matrícula, o None si alguna base no va precedida de cerca por una de
+    las matrículas o si alguna finca se queda sin bases.
+    """
+    if not all(valor.replace(".", "").replace(",", "").isdigit() for valor in matriculas):
+        return None  # matrículas en letras: no se buscan sus menciones
+    menciones = sorted(
+        (m.end(), i)
+        for i, valor in enumerate(matriculas)
+        for m in re.finditer(rf"(?<![\d.,]){re.escape(valor)}(?![\d.,]\d)", texto)
+    )
+    reparto = [[] for _ in matriculas]
+    for base in BASE.finditer(texto):
+        anteriores = [(fin, i) for fin, i in menciones if fin <= base.start()]
+        if not anteriores or base.start() - anteriores[-1][0] > DISTANCIA_FINCA_BASE:
+            return None
+        reparto[anteriores[-1][1]].append(importe_base(base))
+    return reparto if all(reparto) else None
+
+
+def separar_fincas(texto: str) -> list[tuple[str, list[tuple[Decimal, str]] | None]]:
     """Divide el texto de un terreno en un trozo por cada matrícula distinta.
 
-    Cada finca trae sus propias bases (normalmente tres), así que el corte se hace
-    antes de la primera base de cada finca. Si las bases no se reparten por igual,
-    se corta justo antes de cada matrícula.
+    Devuelve pares (trozo, bases). Las bases son None cuando deben buscarse en el
+    propio trozo, y una lista cuando ya se asignaron a la finca por su mención.
+
+    - Si cada base va precedida por la mención de su finca, se asignan así y el
+      texto se corta antes de cada matrícula.
+    - Si no, se supone que cada finca trae sus propias bases (normalmente tres) y
+      se corta antes de la primera base de cada finca. Si las bases no se reparten
+      por igual, se corta justo antes de cada matrícula.
     """
     matriculas = {}
     for m in MATRICULA.finditer(texto):
@@ -358,27 +394,34 @@ def separar_fincas(texto: str) -> list[str]:
         matriculas.setdefault(valor, m.start())
     posiciones = sorted(matriculas.values())
     if len(posiciones) <= 1:
-        return [texto]
+        return [(texto, None)]
 
+    reparto = repartir_bases_por_mencion(texto, sorted(matriculas, key=matriculas.get))
     bases = [m.start() for m in BASE.finditer(texto)]
-    if bases and len(bases) % len(posiciones) == 0:
+    if reparto is None and bases and len(bases) % len(posiciones) == 0:
         por_finca = len(bases) // len(posiciones)
         cortes = [bases[i * por_finca] for i in range(1, len(posiciones))]
     else:
         cortes = posiciones[1:]
     limites = [0, *cortes, len(texto)]
-    return [texto[a:b] for a, b in zip(limites, limites[1:])]
+    trozos = [texto[a:b] for a, b in zip(limites, limites[1:])]
+    return list(zip(trozos, reparto or [None] * len(trozos)))
 
 
-def construir_finca(trozo: str, edicto: Edicto, numero: int, anho: int, prefijo: str) -> Finca:
-    """Extrae los campos de una finca. La matrícula queda vacía si no se encuentra."""
+def construir_finca(trozo: str, edicto: Edicto, numero: int, anho: int, prefijo: str,
+                    bases: list[tuple[Decimal, str]] | None = None) -> Finca:
+    """Extrae los campos de una finca. La matrícula queda vacía si no se encuentra.
+
+    Las bases se buscan en el trozo (o en todo el edicto) salvo que vengan dadas.
+    """
 
     def campo(funcion):
         # Si el trozo de la finca no tiene el dato, se busca en todo el edicto
         return funcion(trozo) or funcion(edicto.texto)
 
     matricula = extraer_matricula(trozo)
-    bases = extraer_bases(trozo) or extraer_bases(edicto.texto)
+    if bases is None:
+        bases = extraer_bases(trozo) or extraer_bases(edicto.texto)
     monedas = {moneda for _, moneda in bases}
     if len(monedas) > 1:
         log.warning("%s referencia %d matrícula %s: bases en varias monedas %s",
@@ -414,8 +457,8 @@ def construir_finca(trozo: str, edicto: Edicto, numero: int, anho: int, prefijo:
 def extraer_fincas(edicto: Edicto, numero: int, anho: int, prefijo: str) -> tuple[list[Finca], list[Fallido]]:
     """Extrae una fila por cada finca del edicto; las fincas sin matrícula van a fallidos."""
     fincas, fallidos = [], []
-    for trozo in separar_fincas(edicto.texto):
-        finca = construir_finca(trozo, edicto, numero, anho, prefijo)
+    for trozo, bases in separar_fincas(edicto.texto):
+        finca = construir_finca(trozo, edicto, numero, anho, prefijo, bases)
         if finca.matricula is None:
             log.warning("%s referencia %d: no se encontró la matrícula, se guarda en edictos_fallidos:\n%s",
                         prefijo, edicto.referencia, trozo)
