@@ -6,6 +6,8 @@ Uso:
 Ejemplo:
     python download_boletines.py 2023 1 250
 
+Los boletines del rango se descargan en orden aleatorio.
+
 Variables de entorno:
     PJCOOKIE     valor de la cabecera Cookie para la API de Nexus PJ
     POSTGISPASS  contraseña del usuario postgres de la base de datos
@@ -213,9 +215,12 @@ def descargar(anho: int, inicio: int, fin: int) -> None:
         }
     )
 
+    # Todos los números del rango, cada uno una vez, en orden aleatorio
+    numeros = random.sample(range(inicio, fin + 1), fin - inicio + 1)
+
     with conectar() as conn:
         hubo_llamada = False
-        for numero in range(inicio, fin + 1):
+        for numero in numeros:
             if ya_descargado(conn, anho, numero):
                 log.info("[%d/%d] ya descargado, se omite", anho, numero)
                 continue
