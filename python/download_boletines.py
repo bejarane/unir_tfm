@@ -32,6 +32,10 @@ API_URL = "https://nexuspj.poder-judicial.go.cr/api/search"
 PAUSA_MIN_SEGUNDOS = 60
 PAUSA_MAX_SEGUNDOS = 300
 
+# Reintentos cuando falla la descarga de un boletín por un problema del servidor
+INTENTOS = 3  # intentos en total, contando el primero
+ESPERA_ENTRE_INTENTOS = 15  # segundos
+
 # Valores que se guardan cuando un boletín no se puede descargar
 CONTENIDO_ERROR = "ERROR"
 FECHA_ERROR = date(1970, 1, 1)  # epoch 0
@@ -102,12 +106,39 @@ def convertir_fecha(valor: str) -> date:
         raise ErrorDescarga(f"formato de fecha no reconocido: {valor!r}") from None
 
 
+def es_reintentable(error: Exception) -> bool:
+    """Fallos del servidor: sin respuesta, respuesta cortada, HTTP 5xx o que no es JSON."""
+    if isinstance(error, requests.HTTPError):
+        return error.response.status_code >= 500
+    return isinstance(error, (requests.Timeout, requests.ConnectionError,
+                              requests.exceptions.ChunkedEncodingError, requests.JSONDecodeError))
+
+
+def buscar_con_reintentos(sesion: requests.Session, anho: int, numero: int) -> dict:
+    """Como buscar(), repitiendo la petición hasta INTENTOS veces si falla el servidor.
+
+    Un error HTTP 4xx (p. ej. cookie rechazada) no se reintenta: repetir la misma
+    petición no lo arregla.
+    """
+    for intento in range(1, INTENTOS + 1):
+        try:
+            return buscar(sesion, numero, anho)
+        except requests.RequestException as e:
+            if not es_reintentable(e):
+                raise ErrorDescarga(f"fallo en la petición: {e}") from e
+            if intento == INTENTOS:
+                raise ErrorDescarga(f"fallo en la petición tras {INTENTOS} intentos: {e}") from e
+            log.warning("[%d/%d] intento %d de %d fallido (%s); se reintenta en %d s",
+                        anho, numero, intento, INTENTOS, e, ESPERA_ENTRE_INTENTOS)
+            time.sleep(ESPERA_ENTRE_INTENTOS)
+
+
 def obtener_boletin(sesion: requests.Session, anho: int, numero: int) -> Boletin:
-    """Descarga el boletín y comprueba que la API devuelva exactamente un resultado."""
-    try:
-        boletines = extraer_boletines(buscar(sesion, numero, anho))
-    except (requests.RequestException, ValueError) as e:
-        raise ErrorDescarga(f"fallo en la petición: {e}") from e
+    """Descarga el boletín y comprueba que la API devuelva exactamente un resultado.
+
+    Una respuesta sin resultados o duplicada no se reintenta.
+    """
+    boletines = extraer_boletines(buscar_con_reintentos(sesion, anho, numero))
 
     if not boletines:
         raise ErrorDescarga("la API no devolvió resultados")
