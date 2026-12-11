@@ -24,6 +24,7 @@ DUMP := $(DUMP_DIR)/proyecto.dump
 #   make psql dump
 #   make psql restore
 #   make gdal hacienda
+#   make gdal distritos
 # Las palabras que siguen al grupo se convierten en objetivos que no hacen nada,
 # y los argumentos se pasan a la acción.
 ifneq ($(filter python psql gdal,$(firstword $(MAKECMDGOALS))),)
@@ -41,7 +42,7 @@ ANHO ?= $(word 1,$(ARGS))
 INICIO ?= $(word 2,$(ARGS))
 FIN ?= $(word 3,$(ARGS))
 
-.PHONY: up down logs ps migrate python python-prepare python-download python-extract python-fincas python-tabulados python-cargaTabulados psql psql-dump psql-restore gdal gdal-hacienda
+.PHONY: up down logs ps migrate python python-prepare python-download python-extract python-fincas python-tabulados python-cargaTabulados psql psql-dump psql-restore gdal gdal-hacienda gdal-distritos
 
 up: ## Levanta la base de datos PostGIS en segundo plano
 	$(COMPOSE) up -d
@@ -116,16 +117,18 @@ RED ?= docker_env_default
 PGHOST ?= postgis
 WFS_HACIENDA := https://sig.hacienda.go.cr/server/services/Zonas_Homogeneas_ONT/MapServer/WFSServer
 CAPA_HACIENDA := Zonas_Homogeneas_ONT:ZONAS_HOMOGENEAS_ONT
+WFS_DISTRITOS := https://geos.snitcr.go.cr/be/IGN_5_CO/wfs
+CAPA_DISTRITOS := IGN_5_CO:limitedistrital_5k
 
 # libpq (dentro del contenedor de GDAL) toma la contraseña de PGPASSWORD; se exporta
 # desde POSTGISPASS y se pasa a docker sin valor (-e PGPASSWORD) para que no salga
 # escrita en la línea de comandos.
 export PGPASSWORD := $(POSTGISPASS)
 
-gdal: gdal-$(ACCION) ## Uso: make gdal hacienda
+gdal: gdal-$(ACCION) ## Uso: make gdal hacienda|distritos
 
 gdal-:
-	$(error Uso: make gdal hacienda)
+	$(error Uso: make gdal hacienda|distritos)
 
 # Descarga las zonas homogéneas del WFS de Hacienda en una tabla de carga
 # (capas.zonas_homogeneas_ont_carga) y, solo si la descarga terminó bien, sustituye
@@ -136,3 +139,12 @@ gdal-hacienda: ## Carga en capas.zonas_homogeneas_ont las zonas homogéneas del 
 	$(if $(POSTGISPASS),,$(error Debe definir la variable de entorno POSTGISPASS))
 	docker run --rm --network $(RED) -e PGPASSWORD $(GDAL_IMAGEN) ogr2ogr -f PostgreSQL "PG:host=$(PGHOST) dbname=proyecto user=postgres" "WFS:$(WFS_HACIENDA)" $(CAPA_HACIENDA) -overwrite -nln capas.zonas_homogeneas_ont_carga -nlt MULTIPOLYGON -lco GEOMETRY_NAME=geometria -select NOMBRE_ZONAH,VALOR,TIPO_DE_USO,COD_ZONAH --config OGR_WFS_PAGING_ALLOWED ON --config OGR_WFS_PAGE_SIZE 3000
 	docker exec $(CONTENEDOR) psql -U postgres -d proyecto -v ON_ERROR_STOP=1 -c "TRUNCATE capas.zonas_homogeneas_ont; INSERT INTO capas.zonas_homogeneas_ont (cod_zonah, nombre_zonah, valor, tipo_de_uso, geometria) SELECT cod_zonah, nombre_zonah, valor, tipo_de_uso, geometria FROM capas.zonas_homogeneas_ont_carga; DROP TABLE capas.zonas_homogeneas_ont_carga;"
+
+# Igual que las zonas homogéneas: descarga en una tabla de carga y solo si termina
+# bien sustituye el contenido. LAUNDER=NO conserva los nombres de atributo del
+# servicio; la selección y la limpieza de textos están en gdal/distritos.sql, que
+# entra por stdin para no escribir tildes en la línea de comandos.
+gdal-distritos: ## Carga en capas.distritos el límite distrital del WFS del IGN (SNIT)
+	$(if $(POSTGISPASS),,$(error Debe definir la variable de entorno POSTGISPASS))
+	docker run --rm --network $(RED) -e PGPASSWORD $(GDAL_IMAGEN) ogr2ogr -f PostgreSQL "PG:host=$(PGHOST) dbname=proyecto user=postgres" "WFS:$(WFS_DISTRITOS)" $(CAPA_DISTRITOS) -overwrite -nln capas.distritos_carga -nlt MULTIPOLYGON -lco GEOMETRY_NAME=geometria -lco LAUNDER=NO
+	docker exec -i $(CONTENEDOR) psql -U postgres -d proyecto -v ON_ERROR_STOP=1 < gdal/distritos.sql
