@@ -344,6 +344,16 @@ def extraer_bases(texto: str) -> list[tuple[Decimal, str]]:
     return [importe_base(m) for m in BASE.finditer(texto)]
 
 
+# "ejecucion hipotecaria", "ejecucion prendaria hipotecaria" y "proceso hipotecario".
+# Entre las palabras de las dos primeras admite espacio, "_", "/", "-" o nada, porque
+# vienen escritas "ejecucion_prendaria_hipotecaria" o "ejecucionhipotecaria"
+HIPOTECARIA = re.compile(r"ejecucion[ _/-]*(?:prendaria[ _/-]*)?hipotecaria|proceso hipotecario")
+
+
+def extraer_hipotecaria(texto: str) -> bool:
+    return bool(HIPOTECARIA.search(texto))
+
+
 EXPEDIENTE = re.compile(r"\bexp(?:ediente)?\s*(?:n\s*[°o.]+)?\s*:?\s*(\d[\d\s-]*?-\s*cj)\b")
 
 
@@ -382,6 +392,7 @@ class Finca:
     expediente: str | None
     juzgado: str | None
     referencia: int
+    hipotecaria: bool  # el edicto dice que es una ejecución o proceso hipotecario
 
 
 @dataclass
@@ -500,6 +511,7 @@ def construir_finca(trozo: str, edicto: Edicto, numero: int, anho: int, prefijo:
         expediente=extraer_expediente(edicto.texto),
         juzgado=extraer_juzgado(edicto.texto),
         referencia=edicto.referencia,
+        hipotecaria=extraer_hipotecaria(edicto.texto),
     )
     for nombre, maximo in LONGITUDES.items():
         valor = getattr(finca, nombre)
