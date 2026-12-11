@@ -182,3 +182,6 @@ cython_debug/
 
 # Entorno virtual y logs locales
 tmp/
+
+# Datos tabulados
+tabulados/
