@@ -19,6 +19,8 @@ DUMP := $(DUMP_DIR)/proyecto.dump
 #   make python download 2023 1 250
 #   make python extract 2023 1 250
 #   make python fincas 2023 1 250
+#   make python tabulados
+#   make python cargaTabulados
 #   make psql dump
 #   make psql restore
 #   make gdal hacienda
@@ -29,6 +31,8 @@ ifneq ($(filter python psql gdal,$(firstword $(MAKECMDGOALS))),)
   ARGS := $(wordlist 3,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
   ifneq ($(ACCION),)
     $(eval $(ACCION) $(ARGS):;@:)
+    # Sin esto, una acción que se llame como una carpeta (tabulados/) daría un aviso
+    $(eval .PHONY: $(ACCION))
   endif
 endif
 
@@ -37,7 +41,7 @@ ANHO ?= $(word 1,$(ARGS))
 INICIO ?= $(word 2,$(ARGS))
 FIN ?= $(word 3,$(ARGS))
 
-.PHONY: up down logs ps migrate python python-prepare python-download python-extract python-fincas psql psql-dump psql-restore gdal gdal-hacienda
+.PHONY: up down logs ps migrate python python-prepare python-download python-extract python-fincas python-tabulados python-cargaTabulados psql psql-dump psql-restore gdal gdal-hacienda
 
 up: ## Levanta la base de datos PostGIS en segundo plano
 	$(COMPOSE) up -d
@@ -56,10 +60,10 @@ migrate: ## Crea la base "proyecto" y aplica los parches de Liquibase (requiere 
 	$(LIQUIBASE) run --rm liquibase-init
 	$(LIQUIBASE) run --rm liquibase
 
-python: python-$(ACCION) ## Uso: make python prepare | make python download|extract|fincas <anho> <inicio> <fin>
+python: python-$(ACCION) ## Uso: make python prepare|tabulados|cargaTabulados | make python download|extract|fincas <anho> <inicio> <fin>
 
 python-: 
-	$(error Uso: make python prepare | make python download|extract|fincas <anho> <inicio> <fin>)
+	$(error Uso: make python prepare|tabulados|cargaTabulados | make python download|extract|fincas <anho> <inicio> <fin>)
 
 python-prepare: ## Crea el venv en tmp/venv e instala las dependencias
 	$(PYTHON) -m venv $(VENV)
@@ -76,6 +80,12 @@ python-extract: ## Extrae los edictos de remate de los boletines del año ANHO, 
 python-fincas: ## Descarga del SNIT los predios de las fincas de los edictos del año ANHO, boletines INICIO a FIN
 	$(if $(and $(ANHO),$(INICIO),$(FIN)),,$(error Uso: make python fincas <anho> <inicio> <fin>))
 	$(VENV_PY) python/descargar_fincas.py $(ANHO) $(INICIO) $(FIN)
+
+python-tabulados: ## Descarga los tabulados del INEC, MIDEPLAN e ICN como CSV en ./tabulados
+	$(VENV_PY) python/descargar_tabulados.py
+
+python-cargaTabulados: ## Carga los CSV de ./tabulados en el esquema tabulados de la base
+	$(VENV_PY) python/cargar_tabulados.py
 
 psql: psql-$(ACCION) ## Uso: make psql dump | make psql restore
 
