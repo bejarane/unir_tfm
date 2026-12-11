@@ -1,3 +1,12 @@
-requests
-psycopg[binary]
-openpyxl
+requests==2.34.2
+psycopg[binary]==3.3.9
+openpyxl==3.1.5
+numpy==2.5.5
+pandas==3.1.2
+geopandas==1.2.1
+libpysal==4.15.1
+esda==2.10.0
+spreg==1.9.2
+statsmodels==0.15.0
+sqlalchemy==2.1.10
+pyogrio==0.13.0
