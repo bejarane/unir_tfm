@@ -51,7 +51,7 @@ def normalizar(texto: str) -> str:
     # NFD separa cada letra de su tilde (á -> a + ´, ñ -> n + ~); luego se quitan las tildes
     texto = unicodedata.normalize("NFD", texto)
     texto = "".join(c for c in texto if not unicodedata.combining(c))
-    return re.sub(r"\s+", " ", texto).lower().strip()
+    return separar_palabras_pegadas(re.sub(r"\s+", " ", texto).lower().strip())
 
 
 # --------------------------------------------------------------------------
@@ -77,6 +77,20 @@ MULTIPLICADORES = {"mil": 1_000, "millon": 1_000_000, "millones": 1_000_000}
 _PALABRA_NUMERO = "|".join(sorted([*VALORES, *MULTIPLICADORES], key=len, reverse=True))
 # Una secuencia de palabras numéricas, p. ej. "ciento cincuenta y un mil"
 NUMERO_EN_LETRAS = rf"(?:{_PALABRA_NUMERO})(?:\s+(?:y\s+)?(?:{_PALABRA_NUMERO}))*\b"
+
+
+_PALABRA_VALOR = "|".join(sorted(VALORES, key=len, reverse=True))
+# "mil" pegado a la palabra anterior o a la siguiente: "tresmil", "milciento"
+MIL_PEGADO_ANTES = re.compile(rf"\b({_PALABRA_VALOR})(?=mil(?:\b|(?:{_PALABRA_VALOR})\b))")
+MIL_PEGADO_DESPUES = re.compile(rf"\bmil(?=(?:{_PALABRA_VALOR})\b)")
+CERO_PEGADO = re.compile(rf"\b({_PALABRA_VALOR})(?=cero\b)")
+
+
+def separar_palabras_pegadas(texto: str) -> str:
+    """ "tresmil" -> "tres mil", "milciento" -> "mil ciento", "seiscero" -> "seis cero"."""
+    texto = MIL_PEGADO_ANTES.sub(r"\1 ", texto)
+    texto = MIL_PEGADO_DESPUES.sub("mil ", texto)
+    return CERO_PEGADO.sub(r"\1 ", texto)
 
 
 def palabras_a_numero(texto: str) -> int:
@@ -182,27 +196,63 @@ def clasificar(edicto: Edicto) -> str | None:
 # Extracción de campos (cada función recibe el texto de una finca)
 # --------------------------------------------------------------------------
 
+# Número de finca en cifras. Puede traer delante la provincia (1 a 7), que no es
+# parte de la matrícula: "1-103215-f-000" -> 103215
+CIFRAS = (
+    r"(?:[1-7]\s*-\)\s*)?"                      # numeración de lista: "1-) "
+    r"(?:0?[1-7]\s*[-–]+\s*(?=\d{4}))?"         # provincia
+    r"(?P<digitos>\d{1,3} \d{3}(?=\s*-\s*\d{3}|\s*,?\s*derecho)"  # "274 100-003"
+    r"|\d[\d.,]*\d|\d)"
+)
+
 # "matricula numero 118040", "matricula de folio real n° 145,202",
 # "matricula folio real ciento noventa y siete mil ochocientos diecinueve"
 MATRICULA = re.compile(
     r"matricula(?:\s+de)?(?:\s+folio real)?(?:\s+(?:numero|n\s*[°o.]+))?\s*:?\s*"
-    rf"(?:(?P<digitos>\d[\d.,]*\d|\d)|(?P<letras>{NUMERO_EN_LETRAS}))"
+    r"(?:(?:uno|dos|tres|cuatro|cinco|seis|siete)\s*-\s*(?=[a-z]))?"  # provincia en letras
+    rf"(?:{CIFRAS}|(?P<letras>{NUMERO_EN_LETRAS}))"
 )
 # Variantes sin la palabra matrícula
 MATRICULA_SIN_PALABRA = [
-    re.compile(r"partido de [a-z ]+? numero (?P<digitos>\d+)"),  # "partido de cartago numero 168565"
-    re.compile(r"\bfinca\s*:\s*(?P<digitos>\d+)"),                # "finca: 501233"
+    re.compile(rf"partido de [a-z ]+? numero {CIFRAS}"),  # "partido de cartago numero 168565"
+    re.compile(rf"\bfinca\s*:\s*{CIFRAS}"),                # "finca: 501233"
 ]
+
+# Las matrículas tienen como máximo 7 cifras
+MATRICULA_MAXIMA = 9_999_999
+
+
+def numero_matricula(m: re.Match) -> int | None:
+    """Convierte una coincidencia de MATRICULA en el número de finca, sin provincia ni derecho.
+
+    Devuelve None si el resultado no puede ser una matrícula (cero o más de 7 cifras).
+    """
+    cifras = m.group("digitos")
+    if cifras is None:
+        palabras = m.group("letras").split()
+        # Dictada cifra a cifra: "cinco uno seis cuatro cinco" -> 51645
+        if len(palabras) >= 4 and all(VALORES.get(p, 10) < 10 for p in palabras):
+            numero = int("".join(str(VALORES[p]) for p in palabras))
+        else:
+            numero = palabras_a_numero(m.group("letras"))
+    else:
+        grupos = re.split(r"[.,]", cifras.replace(" ", ""))
+        # Tras más de tres cifras, el punto o la coma no separa miles sino el derecho
+        numero = int(grupos[0] if len(grupos[0]) > 3 else "".join(grupos))
+
+    if numero > MATRICULA_MAXIMA:
+        texto = str(numero)
+        if len(texto) == 9 and re.match(r"[1-7]00", texto) and int(texto[-3:]) >= 100:
+            numero = int(texto[1:])  # provincia y finca juntas: "100298157" -> 298157
+        elif len(texto) in (8, 9):
+            numero //= 1000          # finca y derecho juntos: "111343000" -> 111343
+    return numero if 0 < numero <= MATRICULA_MAXIMA else None
 
 
 def extraer_matricula(texto: str) -> int | None:
-    if m := MATRICULA.search(texto):
-        if m.group("digitos"):
-            return int(re.sub(r"[.,]", "", m.group("digitos")))
-        return palabras_a_numero(m.group("letras"))
-    for patron in MATRICULA_SIN_PALABRA:
+    for patron in (MATRICULA, *MATRICULA_SIN_PALABRA):
         if m := patron.search(texto):
-            return int(m.group("digitos"))
+            return numero_matricula(m)
     return None
 
 
@@ -386,25 +436,31 @@ def separar_fincas(texto: str) -> list[tuple[str, list[tuple[Decimal, str]] | No
       texto se corta antes de cada matrícula.
     - Si no, se supone que cada finca trae sus propias bases (normalmente tres) y
       se corta antes de la primera base de cada finca. Si las bases no se reparten
-      por igual, se corta justo antes de cada matrícula.
+      por igual, o algún trozo se queda sin su finca, se corta justo antes de cada
+      matrícula.
     """
-    matriculas = {}
+    matriculas = {}  # número de finca -> (posición, texto) de su primera mención
     for m in MATRICULA.finditer(texto):
-        valor = m.group("digitos") or m.group("letras")
-        matriculas.setdefault(valor, m.start())
-    posiciones = sorted(matriculas.values())
+        if numero := numero_matricula(m):
+            matriculas.setdefault(numero, (m.start(), m.group("digitos") or m.group("letras")))
+    menciones = sorted(matriculas.values())
+    posiciones = [posicion for posicion, _ in menciones]
     if len(posiciones) <= 1:
         return [(texto, None)]
 
-    reparto = repartir_bases_por_mencion(texto, sorted(matriculas, key=matriculas.get))
+    def cortar(cortes: list[int]) -> list[str]:
+        limites = [0, *cortes, len(texto)]
+        return [texto[a:b] for a, b in zip(limites, limites[1:])]
+
+    reparto = repartir_bases_por_mencion(texto, [valor for _, valor in menciones])
     bases = [m.start() for m in BASE.finditer(texto)]
+    trozos = None
     if reparto is None and bases and len(bases) % len(posiciones) == 0:
         por_finca = len(bases) // len(posiciones)
-        cortes = [bases[i * por_finca] for i in range(1, len(posiciones))]
-    else:
-        cortes = posiciones[1:]
-    limites = [0, *cortes, len(texto)]
-    trozos = [texto[a:b] for a, b in zip(limites, limites[1:])]
+        candidatos = cortar([bases[i * por_finca] for i in range(1, len(posiciones))])
+        if [extraer_matricula(t) for t in candidatos] == list(matriculas):
+            trozos = candidatos
+    trozos = trozos or cortar(posiciones[1:])
     return list(zip(trozos, reparto or [None] * len(trozos)))
 
 
